@@ -94,9 +94,13 @@ pending = set()
 def fill(line, b):
     return line.replace("{batter}", b["batter"]).replace("{bowler}", b["bowler"])
 
+slow = asyncio.Lock()  # one commentary request at a time
+
 async def comment(key, ball):
-    line = await llm("Write one short cricket commentary line. Use the literal placeholders {batter} and "
-                     "{bowler}. No numbers, no facts beyond the outcome.", "Outcome: " + key)
+    async with slow:
+        line = await llm("Write one short cricket commentary line. Use the literal placeholders {batter} and "
+                         "{bowler}. No numbers, no facts beyond the outcome.", "Outcome: " + key)
+        await asyncio.sleep(8 if line else 30)  # pace requests, and back off longer after a failure
     pending.discard(key)
     if line and "{batter}" in line and not any(ch.isdigit() for ch in line):
         lines[key].append(line)
