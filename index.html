@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Krikbuzz Live</title>
+<style>
+body{font:16px system-ui,sans-serif;margin:0 auto;max-width:640px;padding:12px;background:#f2f5f1;color:#14231b}
+header{background:#123f2a;color:#fff;padding:16px;border-radius:8px}
+#score{font:700 2.6rem Impact,'Arial Narrow',sans-serif;color:#ffd83d;margin:4px 0}
+section{margin-top:20px}h1{font-size:1rem;margin:0}h2{font-size:1.1rem}
+ul{list-style:none;padding:0;max-height:260px;overflow:auto}li{padding:8px 0;border-bottom:1px solid #ccd8ce}
+input,button{font:inherit;padding:9px;margin:3px 0;border:1px solid #567;border-radius:6px}
+button{background:#123f2a;color:#fff;cursor:pointer}:focus-visible{outline:3px solid #e0a800}
+label{display:block}#msg{color:#a30000;min-height:1.4em}
+</style></head><body>
+<header><h1>Mumbai Mavericks v Chennai Chargers</h1><div id="score">Loading…</div>
+<div id="conn" role="status">Connecting…</div>
+<button id="logout" hidden>Log out</button></header>
+<p id="msg" role="alert"></p>
+<section id="auth"><h2>Log in to predict and chat</h2>
+<label>Name (sign up only) <input id="name" autocomplete="name"></label>
+<label>Email <input id="email" type="email" autocomplete="email"></label>
+<label>Password <input id="password" type="password"></label>
+<button id="login">Log in</button> <button id="signup">Sign up</button></section>
+<section><h2 id="next">Predict the next over</h2>
+<button data-b="0-5">0-5 runs</button> <button data-b="6-10">6-10 runs</button> <button data-b="11+">11+ runs</button></section>
+<section><h2>Ball by ball</h2><p id="summary"></p><ul id="feed"><li>Waiting for the first ball…</li></ul></section>
+<section><h2>Leaderboard</h2><ul id="board"></ul></section>
+<section><h2>Fan chat</h2><ul id="chat" aria-live="polite"></ul>
+<form data-path="chat" data-key="text"><label>Message <input required maxlength="300"></label><button>Send</button></form></section>
+<section><h2>Ask the match</h2>
+<form data-path="ask" data-key="question"><label>Question <input required placeholder="Who is the top scorer?"></label><button>Ask</button></form>
+<p id="answer" aria-live="polite"></p></section>
+<script>
+const $ = id => document.getElementById(id), base = '/api/matches/demo/';
+let token = null, last = null, open = null, started = false;
+try { token = localStorage.token || null } catch {}
+function showAuth() { $('auth').hidden = !!token; $('logout').hidden = !token; }
+showAuth();
+$('logout').onclick = () => { token = null; try { delete localStorage.token } catch {} showAuth(); };
+
+async function api(url, body) {
+  $('msg').textContent = '';
+  const r = await fetch(url, {method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+    headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token}});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+        if (r.status === 401) { token = null; showAuth(); }
+    $('msg').textContent = typeof data.detail === 'string' ? data.detail : 'Check what you entered and try again.';
+    throw new Error(r.status);
+  }
+  return data;
+}
+function item(list, text, top) {
+  const li = document.createElement('li');
+  li.textContent = text;  // textContent, never innerHTML: chat text is untrusted
+  top ? $(list).prepend(li) : $(list).append(li);
+  while ($(list).children.length > 100) $(list).lastChild.remove();
+  return li;
+}
+async function refresh() {
+  const m = (await api('/api/matches')).matches[0], c = m.score.at(-1);
+  $('score').textContent = c ? `${c.runs}/${c.wickets} (${c.overs}) RR ${c.runRate}` : 'Starting soon';
+  open = m.nextOver;
+  $('next').textContent = `Predict innings ${open.innings}, over ${open.over}`;
+  return m;
+}
+async function board() {
+  const rows = (await api(base + 'leaderboard')).leaderboard;
+  $('board').replaceChildren();
+  rows.forEach(r => item('board', `${r.name}: ${r.points}`));
+  if (!rows.length) item('board', 'No points yet. Make a prediction.');
+}
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?matchId=demo&since=${last}`);
+  ws.onopen = () => $('conn').textContent = 'Live';
+  ws.onclose = () => { $('conn').textContent = 'Reconnecting…'; setTimeout(connect, 1000); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'ball' && m.seq > last) {
+      if (!started) { $('feed').replaceChildren(); started = true; }
+      last = m.seq;
+      item('feed', `${m.over}.${m.ball} ${m.wicket ? 'Wicket!' : m.extra || m.runs + ' run(s)'}. ${m.commentary}`, true).id = 'b' + m.seq;
+      refresh();
+    }
+    if (m.type === 'commentary' && $('b' + m.seq)) $('b' + m.seq).textContent += ' ' + m.text;
+    if (m.type === 'chat') item('chat', `${m.name}: ${m.text}`);
+    if (m.type === 'leaderboard') board();
+    if (m.type === 'summary') $('summary').textContent = `${m.text} ${m.highlights.join('. ')}.`;
+  };
+}
+for (const kind of ['login', 'signup']) $(kind).onclick = async () => {
+  const d = await api('/api/auth/' + kind, {email: $('email').value, password: $('password').value, name: $('name').value});
+    token = d.token;
+  try { localStorage.token = token } catch {}
+  showAuth();
+};
+document.querySelectorAll('[data-b]').forEach(b => b.onclick = async () => {
+  const over = open.over;
+  await api(base + 'predictions', {innings: open.innings, over, bucket: b.dataset.b});
+  $('msg').textContent = `Saved ${b.dataset.b} for over ${over}`;
+});
+document.querySelectorAll('form').forEach(f => f.onsubmit = async e => {
+  e.preventDefault();
+  const input = f.querySelector('input'), path = f.dataset.path;
+  if (path === 'ask') $('answer').textContent = 'Checking the scorebook…';
+  try {
+    const d = await api(base + path, {[f.dataset.key]: input.value});
+    if (path === 'ask') $('answer').textContent = d.answer; else input.value = '';
+  } catch { if (path === 'ask') $('answer').textContent = ''; }
+});
+(async function start() {
+  try {
+    last = (await refresh()).loopStart - 1;
+    board();
+    (await api(base + 'chat')).messages.forEach(m => item('chat', `${m.name}: ${m.text}`));
+    connect();
+  } catch { $('conn').textContent = 'Could not load the match. Retrying…'; setTimeout(start, 3000); }
+})();
+</script></body></html>
